@@ -81,3 +81,75 @@ pub fn create_usage_provider(
         crate::config::ProviderType::Custom => Box::new(custom::CustomProvider::with_url(api_base_url.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderType;
+
+    /// The factory is the single dispatch point invoked by every balance /
+    /// usage command. A regression here (wrong variant, missed arm, reordering)
+    /// would silently route every request to the wrong provider adapter.
+    /// Verifying `provider_name()` for each arm pins the dispatch table.
+    #[test]
+    fn create_balance_provider_dispatches_each_variant() {
+        let cases = [
+            (ProviderType::DeepSeek, "DeepSeek"),
+            (ProviderType::OpenAi, "OpenAI"),
+            (ProviderType::Anthropic, "Anthropic"),
+            (ProviderType::OpenRouter, "OpenRouter"),
+            (ProviderType::Custom, "Custom"),
+        ];
+
+        for (variant, expected_name) in cases {
+            let provider = create_balance_provider(&variant, "https://example.test");
+            assert_eq!(
+                BalanceProvider::provider_name(&*provider),
+                expected_name,
+                "balance factory returned wrong adapter for {:?}",
+                variant
+            );
+        }
+    }
+
+    #[test]
+    fn create_usage_provider_dispatches_each_variant() {
+        let cases = [
+            (ProviderType::DeepSeek, "DeepSeek"),
+            (ProviderType::OpenAi, "OpenAI"),
+            (ProviderType::Anthropic, "Anthropic"),
+            (ProviderType::OpenRouter, "OpenRouter"),
+            (ProviderType::Custom, "Custom"),
+        ];
+
+        for (variant, expected_name) in cases {
+            let provider = create_usage_provider(&variant, "https://example.test");
+            assert_eq!(
+                UsageProvider::provider_name(&*provider),
+                expected_name,
+                "usage factory returned wrong adapter for {:?}",
+                variant
+            );
+        }
+    }
+
+    /// Default `ProviderType` is `Custom` — the factory must not panic on the
+    /// default and must route to the Custom adapter.
+    #[test]
+    fn create_balance_provider_handles_default_provider_type() {
+        let default_pt = ProviderType::default();
+        let provider = create_balance_provider(&default_pt, "https://default.example");
+        assert_eq!(BalanceProvider::provider_name(&*provider), "Custom");
+    }
+
+    /// The Custom adapter is the only one that consumes `api_base_url`. Passing
+    /// a URL with trailing slashes here must not crash the factory itself
+    /// (normalization happens later inside `get_balance`). This guards against
+    /// a future panic-on-construction regression.
+    #[test]
+    fn create_balance_provider_custom_accepts_arbitrary_url() {
+        let provider =
+            create_balance_provider(&ProviderType::Custom, "https://x.example/v1///");
+        assert_eq!(BalanceProvider::provider_name(&*provider), "Custom");
+    }
+}
