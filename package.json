@@ -10,7 +10,8 @@
     "lint": "cd apps/web && eslint src --report-unused-disable-directives --max-warnings 0",
     "typecheck": "cd apps/web && tsc --noEmit",
     "format": "cd apps/web && prettier --write src",
-    "test": "npm run lint",
+    "test": "vitest run --root apps/web",
+    "test:watch": "vitest --root apps/web",
     "tauri": "tauri --config apps/tauri/tauri.conf.json",
     "tauri:dev": "tauri dev --config apps/tauri/tauri.conf.json",
     "tauri:build": "tauri build --config apps/tauri/tauri.conf.json"
@@ -34,15 +35,18 @@
     "@types/react": "^18.2.64",
     "@types/react-dom": "^18.2.21",
     "@vitejs/plugin-react": "^4.2.1",
+    "@vitest/coverage-v8": "^1.6.1",
     "autoprefixer": "^10.4.18",
     "eslint": "^9.39.4",
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^29.1.1",
     "postcss": "^8.4.35",
     "prettier": "^3.8.4",
     "tailwindcss": "^3.4.1",
     "typescript": "^5.4.2",
     "typescript-eslint": "^8.61.1",
-    "vite": "^5.1.6"
+    "vite": "^5.1.6",
+    "vitest": "^1.6.1"
   }
 }
