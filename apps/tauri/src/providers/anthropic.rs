@@ -10,6 +10,23 @@ impl AnthropicProvider {
     pub fn new() -> Self {
         Self
     }
+
+    /// Pure balance computation, separated from the HTTP I/O so it can be tested
+    /// in isolation.
+    fn compute_balance(data: &AnthropicBalanceResponse) -> BalanceInfo {
+        let remaining = data.credits_remaining;
+        let used = data.credits_used;
+        let total = remaining + used;
+        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
+
+        BalanceInfo {
+            total,
+            used,
+            remaining,
+            currency: "USD".to_string(),
+            percentage_used: percentage,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -42,18 +59,7 @@ impl BalanceProvider for AnthropicProvider {
         let data: AnthropicBalanceResponse = serde_json::from_str(&body)
             .map_err(|e| crate::error::AppError::Unknown(format!("Parse error: {}", e)))?;
 
-        let remaining = data.credits_remaining;
-        let used = data.credits_used;
-        let total = remaining + used;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-
-        Ok(BalanceInfo {
-            total,
-            used,
-            remaining,
-            currency: "USD".to_string(),
-            percentage_used: percentage,
-        })
+        Ok(Self::compute_balance(&data))
     }
 
     fn provider_name(&self) -> &str {
@@ -105,21 +111,34 @@ mod tests {
     }
 
     #[test]
-    fn balance_calculation() {
-        let remaining = 50.0;
-        let used = 50.0;
-        let total = remaining + used;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        assert_eq!(total, 100.0);
-        assert_eq!(percentage, 50.0);
+    fn compute_balance_valid() {
+        let data: AnthropicBalanceResponse =
+            serde_json::from_str(r#"{"credits_remaining": 50.0, "credits_used": 50.0}"#).unwrap();
+        let info = AnthropicProvider::compute_balance(&data);
+        assert_eq!(info.total, 100.0);
+        assert_eq!(info.used, 50.0);
+        assert_eq!(info.remaining, 50.0);
+        assert_eq!(info.currency, "USD");
+        assert!((info.percentage_used - 50.0).abs() < 1e-9);
     }
 
     #[test]
-    fn balance_calculation_zero_total() {
-        let remaining = 0.0;
-        let used = 0.0;
-        let total = remaining + used;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        assert_eq!(percentage, 0.0);
+    fn compute_balance_zero_total_avoids_div_by_zero() {
+        // remaining=0, used=0 -> total=0; must not panic, percentage=0
+        let data: AnthropicBalanceResponse = serde_json::from_str(r#"{}"#).unwrap();
+        let info = AnthropicProvider::compute_balance(&data);
+        assert_eq!(info.total, 0.0);
+        assert_eq!(info.percentage_used, 0.0);
+    }
+
+    #[test]
+    fn compute_balance_all_used() {
+        // remaining=0, used=100 -> total=100, percentage=100%
+        let data: AnthropicBalanceResponse =
+            serde_json::from_str(r#"{"credits_remaining": 0.0, "credits_used": 100.0}"#).unwrap();
+        let info = AnthropicProvider::compute_balance(&data);
+        assert_eq!(info.remaining, 0.0);
+        assert_eq!(info.total, 100.0);
+        assert!((info.percentage_used - 100.0).abs() < 1e-9);
     }
 }

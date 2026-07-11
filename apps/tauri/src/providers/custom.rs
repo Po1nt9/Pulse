@@ -19,9 +19,27 @@ impl CustomProvider {
             api_base_url: "https://api.custom.com".to_string(),
         }
     }
-    
+
     pub fn with_url(api_base_url: String) -> Self {
         Self { api_base_url }
+    }
+
+    /// Pure balance computation, separated from the HTTP I/O so it can be tested
+    /// in isolation. Falls back from `total_balance` to `balance`, and from
+    /// `remaining` to `total - used`, when the primary field is not positive.
+    fn compute_balance(data: &CustomBalanceResponse) -> BalanceInfo {
+        let total = if data.total_balance > 0.0 { data.total_balance } else { data.balance };
+        let used = data.used;
+        let remaining = if data.remaining > 0.0 { data.remaining } else { total - used };
+        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
+
+        BalanceInfo {
+            total,
+            used,
+            remaining,
+            currency: "USD".to_string(),
+            percentage_used: percentage,
+        }
     }
 }
 
@@ -60,18 +78,7 @@ impl BalanceProvider for CustomProvider {
         let data: CustomBalanceResponse = serde_json::from_str(&body)
             .map_err(|e| crate::error::AppError::Unknown(format!("Parse error: {}", e)))?;
 
-        let total = if data.total_balance > 0.0 { data.total_balance } else { data.balance };
-        let used = data.used;
-        let remaining = if data.remaining > 0.0 { data.remaining } else { total - used };
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-
-        Ok(BalanceInfo {
-            total,
-            used,
-            remaining,
-            currency: "USD".to_string(),
-            percentage_used: percentage,
-        })
+        Ok(Self::compute_balance(&data))
     }
 
     fn provider_name(&self) -> &str {
@@ -107,35 +114,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn balance_response_parsing_with_total_balance() {
-        let json = r#"{"balance": 0.0, "total_balance": 100.0, "used": 30.0, "remaining": 70.0}"#;
-        let data: CustomBalanceResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(data.total_balance, 100.0);
-        assert_eq!(data.used, 30.0);
-        assert_eq!(data.remaining, 70.0);
-        
-        let total = if data.total_balance > 0.0 { data.total_balance } else { data.balance };
-        let used = data.used;
-        let remaining = if data.remaining > 0.0 { data.remaining } else { total - used };
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        
-        assert_eq!(total, 100.0);
-        assert_eq!(used, 30.0);
-        assert_eq!(remaining, 70.0);
-        assert_eq!(percentage, 30.0);
+    fn compute_balance_uses_total_balance_when_positive() {
+        let data: CustomBalanceResponse =
+            serde_json::from_str(r#"{"balance": 0.0, "total_balance": 100.0, "used": 30.0, "remaining": 70.0}"#).unwrap();
+        let info = CustomProvider::compute_balance(&data);
+        assert_eq!(info.total, 100.0);
+        assert_eq!(info.used, 30.0);
+        assert_eq!(info.remaining, 70.0);
+        assert_eq!(info.currency, "USD");
+        assert!((info.percentage_used - 30.0).abs() < 1e-9);
     }
 
     #[test]
-    fn balance_response_parsing_fallback_to_balance() {
-        let json = r#"{"balance": 50.0, "total_balance": 0.0, "used": 20.0, "remaining": 0.0}"#;
-        let data: CustomBalanceResponse = serde_json::from_str(json).unwrap();
-        
-        let total = if data.total_balance > 0.0 { data.total_balance } else { data.balance };
-        let used = data.used;
-        let remaining = if data.remaining > 0.0 { data.remaining } else { total - used };
-        
-        assert_eq!(total, 50.0);
-        assert_eq!(remaining, 30.0);
+    fn compute_balance_falls_back_to_balance_at_zero_total_balance() {
+        // total_balance=0 (boundary) -> falls back to `balance`
+        let data: CustomBalanceResponse =
+            serde_json::from_str(r#"{"balance": 50.0, "total_balance": 0.0, "used": 20.0, "remaining": 0.0}"#).unwrap();
+        let info = CustomProvider::compute_balance(&data);
+        assert_eq!(info.total, 50.0);
+        assert_eq!(info.remaining, 30.0); // remaining=0 -> falls back to total - used
+        assert!((info.percentage_used - 40.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn compute_balance_falls_back_to_total_minus_used_when_remaining_zero() {
+        // remaining=0 (boundary) -> falls back to total - used
+        let data: CustomBalanceResponse =
+            serde_json::from_str(r#"{"balance": 0.0, "total_balance": 80.0, "used": 30.0, "remaining": 0.0}"#).unwrap();
+        let info = CustomProvider::compute_balance(&data);
+        assert_eq!(info.total, 80.0);
+        assert_eq!(info.remaining, 50.0);
+    }
+
+    #[test]
+    fn compute_balance_all_zero_avoids_div_by_zero() {
+        let data: CustomBalanceResponse = serde_json::from_str(r#"{}"#).unwrap();
+        let info = CustomProvider::compute_balance(&data);
+        assert_eq!(info.total, 0.0);
+        assert_eq!(info.used, 0.0);
+        assert_eq!(info.remaining, 0.0);
+        assert_eq!(info.percentage_used, 0.0);
     }
 
     #[test]

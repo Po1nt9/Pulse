@@ -10,6 +10,23 @@ impl OpenRouterProvider {
     pub fn new() -> Self {
         Self
     }
+
+    /// Pure balance computation, separated from the HTTP I/O so it can be tested
+    /// in isolation.
+    fn compute_balance(data: &OpenRouterBalanceResponse) -> BalanceInfo {
+        let remaining = data.data.credits_remaining;
+        let total = data.data.total_credits;
+        let used = total - remaining;
+        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
+
+        BalanceInfo {
+            total,
+            used,
+            remaining,
+            currency: "USD".to_string(),
+            percentage_used: percentage,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -48,18 +65,7 @@ impl BalanceProvider for OpenRouterProvider {
         let data: OpenRouterBalanceResponse = serde_json::from_str(&body)
             .map_err(|e| crate::error::AppError::Unknown(format!("Parse error: {}", e)))?;
 
-        let remaining = data.data.credits_remaining;
-        let total = data.data.total_credits;
-        let used = total - remaining;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-
-        Ok(BalanceInfo {
-            total,
-            used,
-            remaining,
-            currency: "USD".to_string(),
-            percentage_used: percentage,
-        })
+        Ok(Self::compute_balance(&data))
     }
 
     fn provider_name(&self) -> &str {
@@ -111,22 +117,36 @@ mod tests {
     }
 
     #[test]
-    fn balance_calculation() {
-        let remaining = 25.0;
-        let total = 100.0;
-        let used = total - remaining;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        assert_eq!(used, 75.0);
-        assert_eq!(percentage, 75.0);
+    fn compute_balance_valid() {
+        let data: OpenRouterBalanceResponse =
+            serde_json::from_str(r#"{"data": {"credits_remaining": 25.0, "total_credits": 100.0}}"#).unwrap();
+        let info = OpenRouterProvider::compute_balance(&data);
+        assert_eq!(info.total, 100.0);
+        assert_eq!(info.remaining, 25.0);
+        assert_eq!(info.used, 75.0);
+        assert_eq!(info.currency, "USD");
+        assert!((info.percentage_used - 75.0).abs() < 1e-9);
     }
 
     #[test]
-    fn balance_calculation_zero_total() {
-        let total = 0.0;
-        let remaining = 0.0;
-        let used = total - remaining;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        assert_eq!(used, 0.0);
-        assert_eq!(percentage, 0.0);
+    fn compute_balance_zero_total_avoids_div_by_zero() {
+        // total_credits=0; must not panic, percentage=0
+        let data: OpenRouterBalanceResponse = serde_json::from_str(r#"{}"#).unwrap();
+        let info = OpenRouterProvider::compute_balance(&data);
+        assert_eq!(info.total, 0.0);
+        assert_eq!(info.used, 0.0);
+        assert_eq!(info.percentage_used, 0.0);
+    }
+
+    #[test]
+    fn compute_balance_remaining_exceeds_total() {
+        // total_credits=100, credits_remaining=150 -> used goes negative.
+        // The production code does not clamp; this test locks down that
+        // boundary so any future clamping is a deliberate, reviewed change.
+        let data: OpenRouterBalanceResponse =
+            serde_json::from_str(r#"{"data": {"credits_remaining": 150.0, "total_credits": 100.0}}"#).unwrap();
+        let info = OpenRouterProvider::compute_balance(&data);
+        assert_eq!(info.remaining, 150.0);
+        assert_eq!(info.used, -50.0);
     }
 }

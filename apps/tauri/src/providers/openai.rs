@@ -10,6 +10,23 @@ impl OpenAiProvider {
     pub fn new() -> Self {
         Self
     }
+
+    /// Pure balance computation, separated from the HTTP I/O so it can be tested
+    /// in isolation.
+    fn compute_balance(data: &OpenAiBillingResponse) -> BalanceInfo {
+        let total = data.total_granted;
+        let used = data.total_usage;
+        let remaining = total - used;
+        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
+
+        BalanceInfo {
+            total,
+            used,
+            remaining,
+            currency: "USD".to_string(),
+            percentage_used: percentage,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -42,18 +59,7 @@ impl BalanceProvider for OpenAiProvider {
         let data: OpenAiBillingResponse = serde_json::from_str(&body)
             .map_err(|e| crate::error::AppError::Unknown(format!("Parse error: {}", e)))?;
 
-        let total = data.total_granted;
-        let used = data.total_usage;
-        let remaining = total - used;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-
-        Ok(BalanceInfo {
-            total,
-            used,
-            remaining,
-            currency: "USD".to_string(),
-            percentage_used: percentage,
-        })
+        Ok(Self::compute_balance(&data))
     }
 
     fn provider_name(&self) -> &str {
@@ -105,20 +111,37 @@ mod tests {
     }
 
     #[test]
-    fn balance_calculation() {
-        let total = 100.0;
-        let used = 50.0;
-        let remaining = total - used;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        assert_eq!(remaining, 50.0);
-        assert_eq!(percentage, 50.0);
+    fn compute_balance_valid() {
+        let data: OpenAiBillingResponse =
+            serde_json::from_str(r#"{"total_usage": 50.0, "total_granted": 100.0}"#).unwrap();
+        let info = OpenAiProvider::compute_balance(&data);
+        assert_eq!(info.total, 100.0);
+        assert_eq!(info.used, 50.0);
+        assert_eq!(info.remaining, 50.0);
+        assert_eq!(info.currency, "USD");
+        assert!((info.percentage_used - 50.0).abs() < 1e-9);
     }
 
     #[test]
-    fn balance_calculation_zero_granted() {
-        let total = 0.0;
-        let used = 0.0;
-        let percentage = if total > 0.0 { (used / total) * 100.0 } else { 0.0 };
-        assert_eq!(percentage, 0.0);
+    fn compute_balance_zero_granted_avoids_div_by_zero() {
+        // total_granted=0, total_usage=0; must not panic, percentage=0
+        let data: OpenAiBillingResponse = serde_json::from_str(r#"{}"#).unwrap();
+        let info = OpenAiProvider::compute_balance(&data);
+        assert_eq!(info.total, 0.0);
+        assert_eq!(info.remaining, 0.0);
+        assert_eq!(info.percentage_used, 0.0);
+    }
+
+    #[test]
+    fn compute_balance_usage_exceeds_granted() {
+        // total_granted=100, total_usage=150 -> remaining goes negative.
+        // The production code does not clamp; this test locks down that
+        // boundary so any future clamping is a deliberate, reviewed change.
+        let data: OpenAiBillingResponse =
+            serde_json::from_str(r#"{"total_usage": 150.0, "total_granted": 100.0}"#).unwrap();
+        let info = OpenAiProvider::compute_balance(&data);
+        assert_eq!(info.used, 150.0);
+        assert_eq!(info.remaining, -50.0);
+        assert!((info.percentage_used - 150.0).abs() < 1e-9);
     }
 }
