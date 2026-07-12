@@ -169,4 +169,57 @@ mod tests {
         // Just verify it doesn't panic and returns a client
         let _ = client;
     }
+
+    #[test]
+    fn handle_response_status_truncates_long_error_body() {
+        // Error bodies are capped at 200 chars to avoid leaking huge payloads
+        // into the UI / logs. Verifies the `body.chars().take(200)` path that
+        // every provider flows through on non-2xx responses.
+        let long_body = "x".repeat(300);
+        let result = handle_response_status(400, &long_body);
+        match result {
+            Err(AppError::Api { status, message }) => {
+                assert_eq!(status, 400);
+                // "Client error: " prefix (14 chars) + 200 body chars
+                assert_eq!(message, format!("Client error: {}", "x".repeat(200)));
+                assert_eq!(message.len(), "Client error: ".len() + 200);
+            }
+            other => panic!("expected AppError::Api, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn handle_response_status_server_error_truncates_long_body() {
+        let long_body = "y".repeat(250);
+        let result = handle_response_status(500, &long_body);
+        match result {
+            Err(AppError::Api { status, message }) => {
+                assert_eq!(status, 500);
+                assert_eq!(message, format!("Server error: {}", "y".repeat(200)));
+            }
+            other => panic!("expected AppError::Api, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn auth_headers_rejects_control_character_token() {
+        // A token containing a newline would allow HTTP header injection if
+        // accepted. `HeaderValue::from_str` must reject it and the error must
+        // surface as AppError::Unknown (not panic, not silently accepted).
+        let result = auth_headers("bad\ntoken");
+        assert!(result.is_err());
+        match result {
+            Err(AppError::Unknown(msg)) => {
+                assert!(msg.starts_with("Invalid token format"), "got: {}", msg);
+            }
+            other => panic!("expected AppError::Unknown, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn auth_headers_rejects_null_byte_token() {
+        let result = auth_headers("bad\0token");
+        assert!(result.is_err());
+        assert!(matches!(result, Err(AppError::Unknown(_))));
+    }
 }
