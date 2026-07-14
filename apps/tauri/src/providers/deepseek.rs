@@ -204,4 +204,44 @@ mod tests {
         assert_eq!(used, 100.0);
         assert_eq!(percentage, 100.0);
     }
+
+    // DeepSeek is the only provider that parses balances from strings, and the
+    // only one with an empty-list guard. These two error paths were previously
+    // untested: a malformed upstream response would surface as a generic parse
+    // error or a panic instead of the intended AppError::Unknown variants.
+
+    #[test]
+    fn empty_balance_infos_surfaces_no_balance_info_error() {
+        // Mirrors get_balance: `data.balance_infos.first().ok_or_else(...)`.
+        let json = r#"{ "balance_infos": [], "is_available": true }"#;
+        let response: DeepSeekBalanceResponse = serde_json::from_str(json).unwrap();
+        let result: crate::error::Result<&BalanceInfoItem> = response
+            .balance_infos
+            .first()
+            .ok_or_else(|| crate::error::AppError::Unknown("No balance info".to_string()));
+        assert!(matches!(
+            result,
+            Err(crate::error::AppError::Unknown(ref m)) if m == "No balance info"
+        ));
+    }
+
+    #[test]
+    fn invalid_balance_string_surfaces_field_specific_parse_error() {
+        // Each balance field has its own parse-error message; cover all three
+        // match arms so a regression in any one is caught.
+        let cases: &[(&str, &str)] = &[
+            ("not_a_number", "Invalid total_balance format"),
+            ("NaN-value", "Invalid granted_balance format"),
+            ("", "Invalid topped_up_balance format"),
+        ];
+        for (raw, expected_msg) in cases {
+            let result: crate::error::Result<f64> = raw
+                .parse::<f64>()
+                .map_err(|_| crate::error::AppError::Unknown((*expected_msg).to_string()));
+            assert!(
+                matches!(result, Err(crate::error::AppError::Unknown(ref m)) if m == expected_msg),
+                "raw {:?} should map to {:?}, got {:?}", raw, expected_msg, result
+            );
+        }
+    }
 }

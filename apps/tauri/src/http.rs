@@ -169,4 +169,52 @@ mod tests {
         // Just verify it doesn't panic and returns a client
         let _ = client;
     }
+
+    // The error-message builder truncates the body to 200 chars to avoid
+    // surfacing arbitrarily large error payloads. These boundary tests pin
+    // that guard — a regression would either drop the truncation (huge error
+    // strings) or truncate too aggressively.
+
+    #[test]
+    fn handle_response_status_truncates_long_body_client_error() {
+        let long_body = "x".repeat(500);
+        let result = handle_response_status(400, &long_body);
+        match result {
+            Err(AppError::Api { status, message }) => {
+                assert_eq!(status, 400);
+                let expected = format!("Client error: {}", "x".repeat(200));
+                assert_eq!(message, expected);
+                assert_eq!(message.len(), "Client error: ".len() + 200);
+            }
+            _ => panic!("expected AppError::Api, got {:?}", result),
+        }
+    }
+
+    #[test]
+    fn handle_response_status_truncates_long_body_server_error() {
+        let long_body = "y".repeat(300);
+        let result = handle_response_status(500, &long_body);
+        match result {
+            Err(AppError::Api { status, message }) => {
+                assert_eq!(status, 500);
+                assert_eq!(message, format!("Server error: {}", "y".repeat(200)));
+            }
+            _ => panic!("expected AppError::Api, got {:?}", result),
+        }
+    }
+
+    #[test]
+    fn handle_response_status_body_exactly_200_chars_is_not_truncated() {
+        // Boundary: exactly 200 chars must pass through unchanged (take(200)
+        // is inclusive of the first 200).
+        let body = "z".repeat(200);
+        let result = handle_response_status(404, &body);
+        match result {
+            Err(AppError::Api { status, message }) => {
+                assert_eq!(status, 404);
+                assert_eq!(message, format!("Client error: {}", "z".repeat(200)));
+            }
+            _ => panic!("expected AppError::Api, got {:?}", result),
+        }
+    }
 }

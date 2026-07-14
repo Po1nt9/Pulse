@@ -81,3 +81,49 @@ pub fn create_usage_provider(
         crate::config::ProviderType::Custom => Box::new(custom::CustomProvider::with_url(api_base_url.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderType;
+
+    // Factory dispatch is the single routing point used by every balance/usage
+    // command. A wrong match arm silently breaks monitoring for a whole provider
+    // type, so each branch is pinned to its expected concrete provider.
+
+    #[test]
+    fn create_balance_provider_returns_correct_provider_name() {
+        assert_eq!(create_balance_provider(&ProviderType::DeepSeek, "").provider_name(), "DeepSeek");
+        assert_eq!(create_balance_provider(&ProviderType::OpenAi, "").provider_name(), "OpenAI");
+        assert_eq!(create_balance_provider(&ProviderType::Anthropic, "").provider_name(), "Anthropic");
+        assert_eq!(create_balance_provider(&ProviderType::OpenRouter, "").provider_name(), "OpenRouter");
+        assert_eq!(
+            create_balance_provider(&ProviderType::Custom, "https://api.example.com").provider_name(),
+            "Custom"
+        );
+    }
+
+    #[test]
+    fn create_usage_provider_returns_correct_provider_name() {
+        assert_eq!(create_usage_provider(&ProviderType::DeepSeek, "").provider_name(), "DeepSeek");
+        assert_eq!(create_usage_provider(&ProviderType::OpenAi, "").provider_name(), "OpenAI");
+        assert_eq!(create_usage_provider(&ProviderType::Anthropic, "").provider_name(), "Anthropic");
+        assert_eq!(create_usage_provider(&ProviderType::OpenRouter, "").provider_name(), "OpenRouter");
+        assert_eq!(
+            create_usage_provider(&ProviderType::Custom, "https://api.example.com").provider_name(),
+            "Custom"
+        );
+    }
+
+    #[test]
+    fn create_balance_provider_default_variant_routes_to_custom() {
+        // ProviderType::Custom is `#[default]`; the factory must still handle it
+        // rather than panicking on the default value.
+        let default = ProviderType::default();
+        assert!(matches!(default, ProviderType::Custom));
+        assert_eq!(
+            create_balance_provider(&default, "https://x.example.com").provider_name(),
+            "Custom"
+        );
+    }
+}
