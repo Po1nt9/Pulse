@@ -81,3 +81,92 @@ pub fn create_usage_provider(
         crate::config::ProviderType::Custom => Box::new(custom::CustomProvider::with_url(api_base_url.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderType;
+
+    // ── create_balance_provider ──────────────────────────────────────────
+    // These factories are the single dispatch point for every balance/usage
+    // command. A misrouted arm would silently send credentials to the wrong
+    // provider's API, so each variant must resolve to the matching impl.
+
+    #[test]
+    fn create_balance_provider_deepseek() {
+        let p = create_balance_provider(&ProviderType::DeepSeek, "");
+        assert_eq!(p.provider_name(), "DeepSeek");
+    }
+
+    #[test]
+    fn create_balance_provider_openai() {
+        let p = create_balance_provider(&ProviderType::OpenAi, "");
+        assert_eq!(p.provider_name(), "OpenAI");
+    }
+
+    #[test]
+    fn create_balance_provider_anthropic() {
+        let p = create_balance_provider(&ProviderType::Anthropic, "");
+        assert_eq!(p.provider_name(), "Anthropic");
+    }
+
+    #[test]
+    fn create_balance_provider_openrouter() {
+        let p = create_balance_provider(&ProviderType::OpenRouter, "");
+        assert_eq!(p.provider_name(), "OpenRouter");
+    }
+
+    #[test]
+    fn create_balance_provider_custom() {
+        // Custom is the only variant that consumes api_base_url; verify it
+        // still resolves to the Custom provider impl rather than a default.
+        let p = create_balance_provider(&ProviderType::Custom, "https://example.com/api");
+        assert_eq!(p.provider_name(), "Custom");
+    }
+
+    #[test]
+    fn create_balance_provider_default_variant_is_custom() {
+        // ProviderType::default() is Custom — ensure the factory tolerates
+        // a freshly-defaulted config (e.g. when config.json is missing fields).
+        let p = create_balance_provider(&ProviderType::default(), "");
+        assert_eq!(p.provider_name(), "Custom");
+    }
+
+    // ── create_usage_provider ───────────────────────────────────────────
+
+    #[test]
+    fn create_usage_provider_deepseek() {
+        let p = create_usage_provider(&ProviderType::DeepSeek, "");
+        assert_eq!(p.provider_name(), "DeepSeek");
+    }
+
+    #[test]
+    fn create_usage_provider_openai() {
+        let p = create_usage_provider(&ProviderType::OpenAi, "");
+        assert_eq!(p.provider_name(), "OpenAI");
+    }
+
+    #[test]
+    fn create_usage_provider_anthropic() {
+        let p = create_usage_provider(&ProviderType::Anthropic, "");
+        assert_eq!(p.provider_name(), "Anthropic");
+    }
+
+    #[test]
+    fn create_usage_provider_openrouter() {
+        let p = create_usage_provider(&ProviderType::OpenRouter, "");
+        assert_eq!(p.provider_name(), "OpenRouter");
+    }
+
+    #[test]
+    fn create_usage_provider_custom() {
+        let p = create_usage_provider(&ProviderType::Custom, "https://example.com/api");
+        assert_eq!(p.provider_name(), "Custom");
+    }
+
+    #[test]
+    fn create_usage_provider_default_variant_is_custom() {
+        let p = create_usage_provider(&ProviderType::default(), "");
+        assert_eq!(p.provider_name(), "Custom");
+    }
+}
