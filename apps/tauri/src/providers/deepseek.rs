@@ -28,6 +28,42 @@ struct BalanceInfoItem {
     topped_up_balance: String,
 }
 
+/// Build a `BalanceInfo` from a parsed DeepSeek response.
+///
+/// DeepSeek returns `total_balance` as the *remaining* balance, so
+/// `used = granted + topped_up - total_balance`. Each balance field arrives
+/// as a string and is parsed to `f64` here; malformed values surface as
+/// `AppError::Unknown` so callers can show a meaningful error instead of
+/// panicking or silently reporting zeros.
+fn balance_from_response(data: &DeepSeekBalanceResponse) -> crate::error::Result<BalanceInfo> {
+    let info = data.balance_infos.first()
+        .ok_or_else(|| crate::error::AppError::Unknown("No balance info".to_string()))?;
+
+    let total: f64 = info.total_balance.parse()
+        .map_err(|_| crate::error::AppError::Unknown("Invalid total_balance format".to_string()))?;
+    let granted: f64 = info.granted_balance.parse()
+        .map_err(|_| crate::error::AppError::Unknown("Invalid granted_balance format".to_string()))?;
+    let topped_up: f64 = info.topped_up_balance.parse()
+        .map_err(|_| crate::error::AppError::Unknown("Invalid topped_up_balance format".to_string()))?;
+
+    // DeepSeek: total_balance is remaining balance
+    // used = granted + topped_up - total_balance (remaining)
+    let used = granted + topped_up - total;
+    let percentage = if (granted + topped_up) > 0.0 {
+        (used / (granted + topped_up)) * 100.0
+    } else {
+        0.0
+    };
+
+    Ok(BalanceInfo {
+        total: granted + topped_up,
+        used,
+        remaining: total,
+        currency: info.currency.clone(),
+        percentage_used: percentage,
+    })
+}
+
 #[async_trait]
 impl BalanceProvider for DeepSeekProvider {
     async fn get_balance(
@@ -50,32 +86,7 @@ impl BalanceProvider for DeepSeekProvider {
         let data: DeepSeekBalanceResponse = serde_json::from_str(&body)
             .map_err(|e| crate::error::AppError::Unknown(format!("Parse error: {}", e)))?;
 
-        let info = data.balance_infos.first()
-            .ok_or_else(|| crate::error::AppError::Unknown("No balance info".to_string()))?;
-
-        let total: f64 = info.total_balance.parse()
-            .map_err(|_| crate::error::AppError::Unknown("Invalid total_balance format".to_string()))?;
-        let granted: f64 = info.granted_balance.parse()
-            .map_err(|_| crate::error::AppError::Unknown("Invalid granted_balance format".to_string()))?;
-        let topped_up: f64 = info.topped_up_balance.parse()
-            .map_err(|_| crate::error::AppError::Unknown("Invalid topped_up_balance format".to_string()))?;
-        
-        // DeepSeek: total_balance is remaining balance
-        // used = granted + topped_up - total_balance (remaining)
-        let used = granted + topped_up - total;
-        let percentage = if (granted + topped_up) > 0.0 {
-            (used / (granted + topped_up)) * 100.0
-        } else {
-            0.0
-        };
-
-        Ok(BalanceInfo {
-            total: granted + topped_up,
-            used,
-            remaining: total,
-            currency: info.currency.clone(),
-            percentage_used: percentage,
-        })
+        balance_from_response(&data)
     }
 
     fn provider_name(&self) -> &str {
@@ -111,6 +122,7 @@ impl UsageProvider for DeepSeekProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AppError;
 
     #[test]
     fn balance_response_parsing_valid() {
@@ -200,8 +212,159 @@ mod tests {
         let topped_up: f64 = "0.0".parse().unwrap();
         let used = granted + topped_up - total;
         let percentage = (used / (granted + topped_up)) * 100.0;
-        
+
         assert_eq!(used, 100.0);
         assert_eq!(percentage, 100.0);
+    }
+
+    // ── balance_from_response: exercises the real production code path ──
+    // The tests above re-implement the formula in the test body, so a bug
+    // introduced in get_balance would slip past them. These call the actual
+    // extracted function and additionally cover the previously-untested
+    // error branches (empty payload, non-numeric string fields).
+
+    #[test]
+    fn balance_from_response_valid() {
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "CNY".to_string(),
+                total_balance: "100.0".to_string(),
+                granted_balance: "200.0".to_string(),
+                topped_up_balance: "50.0".to_string(),
+            }],
+            is_available: true,
+        };
+        let balance = balance_from_response(&data).unwrap();
+        // used = 200 + 50 - 100 = 150, total = 250, percentage = 60%
+        assert_eq!(balance.total, 250.0);
+        assert_eq!(balance.used, 150.0);
+        assert_eq!(balance.remaining, 100.0);
+        assert_eq!(balance.currency, "CNY");
+        assert!((balance.percentage_used - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn balance_from_response_empty_balance_infos() {
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![],
+            is_available: true,
+        };
+        let result = balance_from_response(&data);
+        assert!(matches!(result, Err(AppError::Unknown(_))));
+        if let Err(AppError::Unknown(message)) = result {
+            assert_eq!(message, "No balance info");
+        }
+    }
+
+    #[test]
+    fn balance_from_response_invalid_total_balance() {
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "USD".to_string(),
+                total_balance: "not-a-number".to_string(),
+                granted_balance: "100.0".to_string(),
+                topped_up_balance: "0.0".to_string(),
+            }],
+            is_available: true,
+        };
+        let result = balance_from_response(&data);
+        assert!(matches!(result, Err(AppError::Unknown(_))));
+        if let Err(AppError::Unknown(message)) = result {
+            assert_eq!(message, "Invalid total_balance format");
+        }
+    }
+
+    #[test]
+    fn balance_from_response_invalid_granted_balance() {
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "USD".to_string(),
+                total_balance: "100.0".to_string(),
+                granted_balance: "abc".to_string(),
+                topped_up_balance: "0.0".to_string(),
+            }],
+            is_available: true,
+        };
+        let result = balance_from_response(&data);
+        assert!(matches!(result, Err(AppError::Unknown(_))));
+        if let Err(AppError::Unknown(message)) = result {
+            assert_eq!(message, "Invalid granted_balance format");
+        }
+    }
+
+    #[test]
+    fn balance_from_response_invalid_topped_up_balance() {
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "USD".to_string(),
+                total_balance: "100.0".to_string(),
+                granted_balance: "100.0".to_string(),
+                topped_up_balance: "".to_string(),
+            }],
+            is_available: true,
+        };
+        let result = balance_from_response(&data);
+        assert!(matches!(result, Err(AppError::Unknown(_))));
+        if let Err(AppError::Unknown(message)) = result {
+            assert_eq!(message, "Invalid topped_up_balance format");
+        }
+    }
+
+    #[test]
+    fn balance_from_response_zero_granted_and_topped_up_guards_division() {
+        // Zero guard: with granted + topped_up == 0 the percentage must be
+        // 0.0 (not NaN/Infinity from a divide-by-zero).
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "USD".to_string(),
+                total_balance: "0.0".to_string(),
+                granted_balance: "0.0".to_string(),
+                topped_up_balance: "0.0".to_string(),
+            }],
+            is_available: true,
+        };
+        let balance = balance_from_response(&data).unwrap();
+        assert_eq!(balance.total, 0.0);
+        assert_eq!(balance.used, 0.0);
+        assert_eq!(balance.remaining, 0.0);
+        assert_eq!(balance.percentage_used, 0.0);
+    }
+
+    #[test]
+    fn balance_from_response_full_usage() {
+        // granted=100, topped_up=0, total=0 (all remaining consumed)
+        // used = 100, percentage = 100%
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "CNY".to_string(),
+                total_balance: "0.0".to_string(),
+                granted_balance: "100.0".to_string(),
+                topped_up_balance: "0.0".to_string(),
+            }],
+            is_available: true,
+        };
+        let balance = balance_from_response(&data).unwrap();
+        assert_eq!(balance.total, 100.0);
+        assert_eq!(balance.used, 100.0);
+        assert_eq!(balance.remaining, 0.0);
+        assert!((balance.percentage_used - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn balance_from_response_integer_string_values() {
+        // Values without a decimal point must still parse correctly.
+        let data = DeepSeekBalanceResponse {
+            balance_infos: vec![BalanceInfoItem {
+                currency: "CNY".to_string(),
+                total_balance: "50".to_string(),
+                granted_balance: "100".to_string(),
+                topped_up_balance: "0".to_string(),
+            }],
+            is_available: true,
+        };
+        let balance = balance_from_response(&data).unwrap();
+        assert_eq!(balance.used, 50.0);
+        assert_eq!(balance.remaining, 50.0);
+        assert!((balance.percentage_used - 50.0).abs() < 1e-9);
     }
 }

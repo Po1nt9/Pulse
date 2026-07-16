@@ -344,4 +344,58 @@ mod tests {
         assert_eq!(restored.refresh_interval_seconds, u64::MAX);
         assert_eq!(restored.warning_threshold_percent, 100.0);
     }
+
+    // AppConfig carries #[serde(default)] together with a custom Default impl
+    // that seeds four built-in providers. config.json files written by older
+    // versions (or partially-corrupt ones) that lack top-level fields must
+    // still load via that Default rather than rejecting the whole file.
+    // These pin that backward-compatibility contract.
+    #[test]
+    fn app_config_partial_missing_settings_and_version() {
+        // providers present (explicitly empty), settings + version absent.
+        let json = r#"{"providers": []}"#;
+        let restored: AppConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(restored.providers.len(), 0);
+        // Missing fields fall back to AppConfig::default().
+        assert_eq!(restored.settings.theme, "dark");
+        assert_eq!(restored.settings.global_refresh_interval, 300);
+        assert!(restored.settings.show_notifications);
+        assert_eq!(restored.version, "0.1.0");
+    }
+
+    #[test]
+    fn app_config_partial_missing_providers_keeps_defaults() {
+        // settings + version present, providers absent -> the four built-in
+        // default providers are restored from AppConfig::default().
+        let json = r#"{
+            "settings": {
+                "theme": "light",
+                "auto_start": false,
+                "global_refresh_interval": 60,
+                "show_notifications": false,
+                "window_position": null
+            },
+            "version": "0.2.0"
+        }"#;
+        let restored: AppConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(restored.providers.len(), 4);
+        let ids: Vec<_> = restored.providers.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"deepseek"));
+        assert!(ids.contains(&"openai"));
+        assert!(ids.contains(&"anthropic"));
+        assert!(ids.contains(&"openrouter"));
+        assert_eq!(restored.settings.theme, "light");
+        assert_eq!(restored.settings.global_refresh_interval, 60);
+        assert_eq!(restored.version, "0.2.0");
+    }
+
+    #[test]
+    fn app_config_completely_empty_object_uses_full_defaults() {
+        // A fully empty / newly-created config object must hydrate to the
+        // complete default config (four providers, default settings).
+        let restored: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(restored.providers.len(), 4);
+        assert_eq!(restored.settings.theme, "dark");
+        assert_eq!(restored.version, "0.1.0");
+    }
 }

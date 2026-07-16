@@ -138,6 +138,35 @@ mod tests {
     }
 
     #[test]
+    fn handle_response_status_truncates_long_error_body() {
+        // Error messages are capped at 200 chars to avoid ballooning the
+        // error payload handed back to the frontend. A body well over the
+        // limit must be truncated, not passed through wholesale.
+        let long_body = "x".repeat(500);
+        let result = handle_response_status(400, &long_body);
+        if let Err(AppError::Api { status, message }) = result {
+            assert_eq!(status, 400);
+            let expected = format!("Client error: {}", "x".repeat(200));
+            assert_eq!(message, expected);
+            assert_eq!(message.len(), "Client error: ".len() + 200);
+        } else {
+            panic!("expected Api error for status 400, got {:?}", result);
+        }
+    }
+
+    #[test]
+    fn handle_response_status_truncates_long_server_body() {
+        let long_body = "y".repeat(1000);
+        let result = handle_response_status(502, &long_body);
+        if let Err(AppError::Api { status, message }) = result {
+            assert_eq!(status, 502);
+            assert_eq!(message.len(), "Server error: ".len() + 200);
+        } else {
+            panic!("expected Api error for status 502, got {:?}", result);
+        }
+    }
+
+    #[test]
     fn auth_headers_valid_token() {
         let result = auth_headers("test_token_123");
         assert!(result.is_ok());
