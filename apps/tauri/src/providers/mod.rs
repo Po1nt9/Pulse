@@ -81,3 +81,92 @@ pub fn create_usage_provider(
         crate::config::ProviderType::Custom => Box::new(custom::CustomProvider::with_url(api_base_url.to_string())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderType;
+
+    // Factories are the single dispatch point that routes a ProviderType to a
+    // concrete adapter. A wrong match arm — or a new variant added to the enum
+    // but not to one of the factories — would silently query the wrong upstream
+    // API and surface incorrect balance/usage numbers. These tests pin the
+    // dispatch contract for every existing variant.
+
+    #[test]
+    fn create_balance_provider_dispatches_by_type() {
+        let cases = [
+            (ProviderType::DeepSeek, "DeepSeek"),
+            (ProviderType::OpenAi, "OpenAI"),
+            (ProviderType::Anthropic, "Anthropic"),
+            (ProviderType::OpenRouter, "OpenRouter"),
+            (ProviderType::Custom, "Custom"),
+        ];
+        for (pt, expected_name) in cases {
+            let provider = create_balance_provider(&pt, "https://factory.test");
+            assert_eq!(
+                provider.provider_name(),
+                expected_name,
+                "wrong BalanceProvider dispatched for {:?}",
+                pt
+            );
+        }
+    }
+
+    #[test]
+    fn create_usage_provider_dispatches_by_type() {
+        let cases = [
+            (ProviderType::DeepSeek, "DeepSeek"),
+            (ProviderType::OpenAi, "OpenAI"),
+            (ProviderType::Anthropic, "Anthropic"),
+            (ProviderType::OpenRouter, "OpenRouter"),
+            (ProviderType::Custom, "Custom"),
+        ];
+        for (pt, expected_name) in cases {
+            let provider = create_usage_provider(&pt, "https://factory.test");
+            assert_eq!(
+                provider.provider_name(),
+                expected_name,
+                "wrong UsageProvider dispatched for {:?}",
+                pt
+            );
+        }
+    }
+
+    // The two factories are independent match expressions over the same enum.
+    // If they drift (one updated, the other forgotten) a single provider type
+    // would route its balance query and usage query to different upstreams.
+    // This test fails on any such divergence.
+    #[test]
+    fn balance_and_usage_factories_dispatch_consistently() {
+        let types = [
+            ProviderType::DeepSeek,
+            ProviderType::OpenAi,
+            ProviderType::Anthropic,
+            ProviderType::OpenRouter,
+            ProviderType::Custom,
+        ];
+        for pt in types {
+            let balance = create_balance_provider(&pt, "https://factory.test");
+            let usage = create_usage_provider(&pt, "https://factory.test");
+            assert_eq!(
+                balance.provider_name(),
+                usage.provider_name(),
+                "factory drift for {:?}: balance and usage providers disagree",
+                pt
+            );
+        }
+    }
+
+    // Custom is the only variant that consumes api_base_url, and that URL is
+    // user-entered at runtime. An empty or malformed value must not panic the
+    // factory; downstream normalization handles it.
+    #[test]
+    fn create_balance_provider_custom_accepts_empty_url() {
+        let provider = create_balance_provider(&ProviderType::Custom, "");
+        assert_eq!(provider.provider_name(), "Custom");
+
+        let usage = create_usage_provider(&ProviderType::Custom, "");
+        assert_eq!(usage.provider_name(), "Custom");
+    }
+}
